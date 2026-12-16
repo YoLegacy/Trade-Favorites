@@ -1,0 +1,118 @@
+plugins {
+    id 'fabric-loom' version "${loom_version}"
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+loom {
+    mixin {
+        // The Mixin annotation processor writes this file; remapJar then bundles it into the jar.
+        // Without it, '@Inject(method = "render")' is looked up by its Yarn name at runtime and fails.
+        useLegacyMixinAp = true
+        defaultRefmapName = 'tradefavorites.refmap.json'
+    }
+}
+
+repositories {
+    // Mod Menu. The server only serves POM metadata, so don't ask for Gradle module metadata.
+    maven {
+        name = 'Terraformers'
+        url = 'https://maven.terraformersmc.com/'
+        metadataSources {
+            mavenPom()
+            artifact()
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    // Mod Menu: needed to compile ModMenuIntegration, NOT required at runtime by players.
+    modCompileOnly "com.terraformersmc:modmenu:${project.modmenu_version}"
+    // Remove this line if you don't want Mod Menu in your dev client (runClient).
+    modLocalRuntime "com.terraformersmc:modmenu:${project.modmenu_version}"
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': inputs.properties.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 21
+    it.options.encoding = 'UTF-8'
+}
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+jar {
+    inputs.property 'archivesName', project.base.archivesName
+    from('LICENSE') {
+        rename { "${it}_${inputs.properties.archivesName}" }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fails the build if the remapped jar would crash with "could not find any targets matching ..."
+// i.e. if the refmap is missing, not referenced by the mixin config, or has no intermediary
+// (method_XXXX / class_XXXX) entries for one of our mixins.
+// ---------------------------------------------------------------------------------------------
+tasks.register('verifyRemappedJar') {
+    dependsOn tasks.named('remapJar')
+    doLast {
+        def jarFile = tasks.named('remapJar').get().archiveFile.get().asFile
+        def slurper = new groovy.json.JsonSlurper()
+        def zip = new java.util.zip.ZipFile(jarFile)
+        try {
+            def cfgEntry = zip.getEntry('tradefavorites.mixins.json')
+            if (cfgEntry == null) throw new GradleException("tradefavorites.mixins.json is missing from ${jarFile.name}")
+            def cfg = slurper.parse(zip.getInputStream(cfgEntry))
+            if (!cfg.refmap) throw new GradleException("The mixin config in ${jarFile.name} has no \"refmap\" entry")
+            def refEntry = zip.getEntry(cfg.refmap as String)
+            if (refEntry == null) throw new GradleException("${cfg.refmap} is not inside ${jarFile.name} (the Mixin annotation processor did not run)")
+            def ref = slurper.parse(zip.getInputStream(refEntry))
+            def entries = [:]
+            (ref.mappings ?: [:]).each { k, v -> entries[k] = v }
+            (ref.data?.get('named:intermediary') ?: [:]).each { k, v -> entries[k] = v }
+            def failures = []
+            (cfg.client ?: []).each { String name ->
+                def key = "com/example/tradefavorites/mixin/${name}".toString()
+                def targets = entries[key]
+                if (!targets) {
+                    failures << "${name}: no refmap entries"
+                } else {
+                    targets.each { member, mapped ->
+                        if (!(mapped.toString() =~ /(method|field|class)_\d+/)) {
+                            failures << "${name}: '${member}' -> '${mapped}' is not an intermediary name"
+                        }
+                    }
+                    logger.lifecycle("  ${name}: ${targets.size()} remapped target(s): ${targets.keySet()}")
+                }
+            }
+            if (failures) throw new GradleException("Mixin refmap check failed:\n  " + failures.join('\n  '))
+            logger.lifecycle("verifyRemappedJar OK: ${jarFile.name} bundles ${cfg.refmap} with intermediary targets for every mixin")
+        } finally {
+            zip.close()
+        }
+    }
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('verifyRemappedJar')
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "tradefavorites",
+  "version": "${version}",
+  "name": "Trade Favorites",
+  "description": "Client-side global villager trade favorites with trade-all-favorites. Inspired by Item Scroller's villager features. Configure via Mod Menu.",
+  "authors": ["Trade Favorites contributors"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.tradefavorites.TradeFavoritesMod"],
+    "modmenu": ["com.example.tradefavorites.gui.ModMenuIntegration"]
+  },
+  "mixins": [
+    {
+      "config": "tradefavorites.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}
